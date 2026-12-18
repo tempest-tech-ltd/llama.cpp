@@ -27,8 +27,7 @@ struct ggml_metal_command_buffer {
 struct ggml_metal {
     char name[128];
 
-    ggml_metal_device_t  dev;
-    ggml_metal_library_t lib;
+    ggml_metal_device_t dev;
 
     ggml_metal_event_t ev_cpy;  // for async copies
     ggml_metal_event_t ev_sync; // destination completion signal
@@ -115,19 +114,12 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
         }
 
         res->dev = dev;
-        res->lib = ggml_metal_device_get_library(dev);
-        if (res->lib == NULL) {
-            GGML_LOG_WARN("%s: the device does not have a precompiled Metal library - this is unexpected\n", __func__);
-            GGML_LOG_WARN("%s: will try to compile it on the fly\n", __func__);
 
-            res->lib = ggml_metal_library_init(dev);
-            if (res->lib == NULL) {
-                GGML_LOG_ERROR("%s: error: failed to initialize the Metal library\n", __func__);
-
-                free(res);
-
-                return NULL;
-            }
+        // The graph ops take the library from the device, so a library compiled here would never reach them.
+        if (ggml_metal_device_get_library(dev) == NULL) {
+            GGML_LOG_ERROR("%s: error: the device does not have a Metal library\n", __func__);
+            free(res);
+            return NULL;
         }
 
         res->ev_cpy  = ggml_metal_device_event_init(dev);

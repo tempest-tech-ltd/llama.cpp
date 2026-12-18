@@ -2115,15 +2115,18 @@ static bool ggml_metal_buffer_rset_init(ggml_metal_buffer_t buf) {
         desc.label = @"ggml_metal";
         desc.initialCapacity = buf->n_buffers;
 
-        NSError * error;
-        buf->rset = [buf->dev->mtl_device newResidencySetWithDescriptor:desc error:&error];
-        if (error) {
-            GGML_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
-            [desc release];
+        // the returned set, not the error, tells whether the call succeeded
+        NSError * error = nil;
+        id rset = [buf->dev->mtl_device newResidencySetWithDescriptor:desc error:&error];
+
+        [desc release];
+
+        if (rset == nil) {
+            GGML_LOG_ERROR("%s: error: %s\n", __func__, error ? [[error description] UTF8String] : "no residency set");
             return false;
         }
 
-        [desc release];
+        buf->rset = rset;
 
         for (int i = 0; i < buf->n_buffers; i++) {
             [buf->rset addAllocation:buf->buffers[i].metal];
@@ -2169,6 +2172,10 @@ static void * ggml_metal_host_malloc(size_t n) {
 
 ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size, bool shared) {
     ggml_metal_buffer_t res = calloc(1, sizeof(struct ggml_metal_buffer));
+    if (res == NULL) {
+        GGML_LOG_ERROR("%s: error: failed to allocate the buffer struct\n", __func__);
+        return NULL;
+    }
 
     res->dev = dev;
 
@@ -2216,9 +2223,10 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
         res->buffers[0].data = res->all_data;
     }
 
+    // ggml_metal_buffer_free releases what was made so far: the Metal buffer and the owned host memory
     if (size_aligned > 0 && (res->all_data == NULL || res->buffers[0].metal == nil)) {
         GGML_LOG_ERROR("%s: error: failed to allocate buffer, size = %8.2f MiB\n", __func__, size_aligned / 1024.0 / 1024.0);
-        free(res);
+        ggml_metal_buffer_free(res);
         return NULL;
     }
 
@@ -2226,7 +2234,7 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
 
     if (!ggml_metal_buffer_rset_init(res)) {
         GGML_LOG_ERROR("%s: error: failed to initialize residency set\n", __func__);
-        free(res);
+        ggml_metal_buffer_free(res);
         return NULL;
     }
 
@@ -2239,6 +2247,10 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
 
 ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, size_t size, size_t max_tensor_size) {
     ggml_metal_buffer_t res = calloc(1, sizeof(struct ggml_metal_buffer));
+    if (res == NULL) {
+        GGML_LOG_ERROR("%s: error: failed to allocate the buffer struct\n", __func__);
+        return NULL;
+    }
 
     res->dev = dev;
 
@@ -2275,9 +2287,10 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
         if (size_aligned > 0) {
             res->buffers[res->n_buffers].metal = [res->dev->mtl_device newBufferWithBytesNoCopy:ptr length:size_aligned options:MTLResourceStorageModeShared deallocator:nil];
 
+            // ggml_metal_buffer_free releases the views made so far; the mapping stays the caller's
             if (res->buffers[res->n_buffers].metal == nil) {
                 GGML_LOG_ERROR("%s: error: failed to allocate buffer, size = %8.2f MiB\n", __func__, size_aligned / 1024.0 / 1024.0);
-                free(res);
+                ggml_metal_buffer_free(res);
                 return NULL;
             }
         }
@@ -2289,10 +2302,24 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
         // this overlap between the views will guarantee that the tensor with the maximum size will fully fit into
         // one of the views
         const size_t size_ovlp = ((max_tensor_size + size_page - 1) / size_page + 1) * size_page; // round-up 2 pages just in case
+
+        // the views must advance
+        if (size_ovlp >= props_dev->max_buffer_size) {
+            GGML_LOG_ERROR("%s: error: a tensor of %zu bytes does not fit into a buffer view of %zu bytes\n", __func__, max_tensor_size, props_dev->max_buffer_size);
+            ggml_metal_buffer_free(res);
+            return NULL;
+        }
+
         const size_t size_step = props_dev->max_buffer_size - size_ovlp;
         const size_t size_view = props_dev->max_buffer_size;
 
         for (size_t i = 0; i < size; i += size_step) {
+            if (res->n_buffers >= GGML_METAL_MAX_BUFFERS) {
+                GGML_LOG_ERROR("%s: error: the buffer needs more than %d views\n", __func__, GGML_METAL_MAX_BUFFERS);
+                ggml_metal_buffer_free(res);
+                return NULL;
+            }
+
             const size_t size_step_aligned = (i + size_view <= size) ? size_view : (size_aligned - i);
 
             res->buffers[res->n_buffers].data  = (void *) ((uint8_t *) ptr + i);
@@ -2304,7 +2331,7 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 
                 if (res->buffers[res->n_buffers].metal == nil) {
                     GGML_LOG_ERROR("%s: error: failed to allocate buffer, size = %8.2f MiB\n", __func__, size_step_aligned / 1024.0 / 1024.0);
-                    free(res);
+                    ggml_metal_buffer_free(res);
                     return NULL;
                 }
             }
@@ -2323,7 +2350,7 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 
     if (!ggml_metal_buffer_rset_init(res)) {
         GGML_LOG_ERROR("%s: error: failed to initialize residency set\n", __func__);
-        free(res);
+        ggml_metal_buffer_free(res);
         return NULL;
     }
 
@@ -2343,7 +2370,8 @@ void ggml_metal_buffer_free(ggml_metal_buffer_t buf) {
         ggml_metal_buffer_rset_free(buf);
     }
 
-    if (buf->is_shared && buf->owned) {
+    // all_data is NULL when ggml_metal_buffer_init failed to allocate it
+    if (buf->is_shared && buf->owned && buf->all_data != NULL) {
         vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)buf->all_data, buf->all_size);
     }
 

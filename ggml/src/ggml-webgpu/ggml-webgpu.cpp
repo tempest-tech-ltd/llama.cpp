@@ -4530,10 +4530,12 @@ static void ggml_backend_webgpu_request_adapter(wgpu::Instance & instance, wgpu:
 
 #if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
     // TODO: track need for these toggles: https://issues.chromium.org/issues/42251215
-    const char * const          adapterEnabledToggles[] = { "vulkan_enable_f16_on_nvidia", "use_vulkan_memory_model" };
+    // vulkan_enable_f16_on_nvidia is not set: Dawn leaves ShaderF16 off on NVIDIA Vulkan drivers
+    // with known f16 bugs, and such an adapter then fails the ShaderF16 check of the registration.
+    const char * const          adapterEnabledToggles[] = { "use_vulkan_memory_model" };
     wgpu::DawnTogglesDescriptor adapterTogglesDesc;
     adapterTogglesDesc.enabledToggles     = adapterEnabledToggles;
-    adapterTogglesDesc.enabledToggleCount = 2;
+    adapterTogglesDesc.enabledToggleCount = sizeof(adapterEnabledToggles) / sizeof(adapterEnabledToggles[0]);
     options.nextInChain                   = &adapterTogglesDesc;
     // Ask for a D3D12 adapter on Windows. Without a backend filter Dawn returns the first matching
     // adapter, and that can be the Null adapter.
@@ -4596,7 +4598,8 @@ static void ggml_backend_webgpu_request_adapter(wgpu::Instance & instance, wgpu:
             GGML_LOG_INFO(
                 "ggml_webgpu: selected adapter: backend: %s (%u) | adapter_type: %s (%u) | vendor_id: 0x%04x | "
                 "device_id: 0x%04x | vendor: %s | architecture: %s | device: %s | description: %s | "
-                "ShaderF16: %d | ImplicitDeviceSynchronization: %d | Subgroups: %d\n",
+                "ShaderF16: %d | ImplicitDeviceSynchronization: %d | Subgroups: %d | "
+                "requested adapter toggles: use_vulkan_memory_model\n",
                 backend_name(info.backendType), static_cast<unsigned>(info.backendType),
                 adapter_type_name(info.adapterType), static_cast<unsigned>(info.adapterType), info.vendorID,
                 info.deviceID, std::string(info.vendor).c_str(), std::string(info.architecture).c_str(),
@@ -4711,8 +4714,9 @@ static bool create_webgpu_device(ggml_backend_webgpu_reg_context * ctx, wgpu::Ad
                        std::string(message).c_str());
         });
 
-    // No device toggles, so Dawn's normal device protections apply (robustness, workgroup init,
-    // integer div/mod polyfills, timestamp quantization). Log the features the device asks for.
+    // No toggles on the device descriptor, so Dawn's normal device protections apply (robustness,
+    // workgroup init, integer div/mod polyfills, timestamp quantization). The device inherits the
+    // adapter's toggle. Log the features the device asks for.
     {
         std::string feature_names;
         for (const wgpu::FeatureName feature : required_features) {
@@ -4742,7 +4746,7 @@ static bool create_webgpu_device(ggml_backend_webgpu_reg_context * ctx, wgpu::Ad
                     break;
             }
         }
-        GGML_LOG_INFO("ggml_webgpu: device request: required features: %s | toggles: Dawn defaults (none set)\n",
+        GGML_LOG_INFO("ggml_webgpu: device request: required features: %s | device toggles: Dawn defaults (none set)\n",
                       feature_names.c_str());
     }
 

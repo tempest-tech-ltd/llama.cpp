@@ -4535,6 +4535,11 @@ static void ggml_backend_webgpu_request_adapter(wgpu::Instance & instance, wgpu:
     adapterTogglesDesc.enabledToggles     = adapterEnabledToggles;
     adapterTogglesDesc.enabledToggleCount = 2;
     options.nextInChain                   = &adapterTogglesDesc;
+    // Ask for a D3D12 adapter on Windows. Without a backend filter Dawn returns the first matching
+    // adapter, and that can be the Null adapter.
+#if defined(_WIN32)
+    options.backendType = wgpu::BackendType::D3D12;
+#endif
 #endif
 
     instance.WaitAny(
@@ -4548,6 +4553,73 @@ static void ggml_backend_webgpu_request_adapter(wgpu::Instance & instance, wgpu:
                 adapter = std::move(_adapter);
             }),
         UINT64_MAX);
+
+    // On native builds, log the adapter Dawn returned and refuse anything but a hardware GPU (on
+    // Windows, a D3D12 one). Done after WaitAny, outside the callback.
+#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+    if (adapter != nullptr) {
+        auto backend_name = [](wgpu::BackendType type) {
+            switch (type) {
+                case wgpu::BackendType::D3D12:
+                    return "D3D12";
+                case wgpu::BackendType::Vulkan:
+                    return "Vulkan";
+                case wgpu::BackendType::Metal:
+                    return "Metal";
+                case wgpu::BackendType::D3D11:
+                    return "D3D11";
+                case wgpu::BackendType::Null:
+                    return "Null";
+                default:
+                    return "other";
+            }
+        };
+        auto adapter_type_name = [](wgpu::AdapterType type) {
+            switch (type) {
+                case wgpu::AdapterType::DiscreteGPU:
+                    return "DiscreteGPU";
+                case wgpu::AdapterType::IntegratedGPU:
+                    return "IntegratedGPU";
+                case wgpu::AdapterType::CPU:
+                    return "CPU";
+                case wgpu::AdapterType::Unknown:
+                    return "Unknown";
+                default:
+                    return "other";
+            }
+        };
+        wgpu::AdapterInfo info{};
+        const char *      refusal = nullptr;
+        if (adapter.GetInfo(&info) != wgpu::Status::Success) {
+            refusal = "GetInfo failed";
+        } else {
+            GGML_LOG_INFO(
+                "ggml_webgpu: selected adapter: backend: %s (%u) | adapter_type: %s (%u) | vendor_id: 0x%04x | "
+                "device_id: 0x%04x | vendor: %s | architecture: %s | device: %s | description: %s | "
+                "ShaderF16: %d | ImplicitDeviceSynchronization: %d | Subgroups: %d\n",
+                backend_name(info.backendType), static_cast<unsigned>(info.backendType),
+                adapter_type_name(info.adapterType), static_cast<unsigned>(info.adapterType), info.vendorID,
+                info.deviceID, std::string(info.vendor).c_str(), std::string(info.architecture).c_str(),
+                std::string(info.device).c_str(), std::string(info.description).c_str(),
+                adapter.HasFeature(wgpu::FeatureName::ShaderF16) ? 1 : 0,
+                adapter.HasFeature(wgpu::FeatureName::ImplicitDeviceSynchronization) ? 1 : 0,
+                adapter.HasFeature(wgpu::FeatureName::Subgroups) ? 1 : 0);
+            if (info.adapterType != wgpu::AdapterType::IntegratedGPU &&
+                info.adapterType != wgpu::AdapterType::DiscreteGPU) {
+                refusal = "not a hardware GPU (adapter type is not IntegratedGPU or DiscreteGPU)";
+            }
+#if defined(_WIN32)
+            if (refusal == nullptr && info.backendType != wgpu::BackendType::D3D12) {
+                refusal = "not a D3D12 adapter";
+            }
+#endif
+        }
+        if (refusal != nullptr) {
+            GGML_LOG_ERROR("ggml_webgpu: adapter refused: %s\n", refusal);
+            adapter = nullptr;
+        }
+    }
+#endif
 }
 
 static void create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
@@ -4638,21 +4710,40 @@ static void create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
                        std::string(message).c_str());
         });
 
+    // No device toggles, so Dawn's normal device protections apply (robustness, workgroup init,
+    // integer div/mod polyfills, timestamp quantization). Log the features the device asks for.
+    {
+        std::string feature_names;
+        for (const wgpu::FeatureName feature : required_features) {
+            if (!feature_names.empty()) {
+                feature_names += ", ";
+            }
+            switch (feature) {
+                case wgpu::FeatureName::ShaderF16:
+                    feature_names += "ShaderF16";
+                    break;
 #if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
-    // Enable Dawn-specific toggles to increase native performance
-    // TODO: Maybe WebGPU needs a "fast" mode where you can request compilers skip adding checks like these,
-    //       only for native performance?
-    const char * const          deviceEnabledToggles[]  = { "disable_robustness", "disable_workgroup_init",
-                                                            "disable_polyfills_on_integer_div_and_mod" };
-    const char * const          deviceDisabledToggles[] = { "timestamp_quantization" };
-    wgpu::DawnTogglesDescriptor deviceTogglesDesc;
-    deviceTogglesDesc.enabledToggles      = deviceEnabledToggles;
-    deviceTogglesDesc.enabledToggleCount  = 3;
-    deviceTogglesDesc.disabledToggles     = deviceDisabledToggles;
-    deviceTogglesDesc.disabledToggleCount = 1;
-
-    dev_desc.nextInChain = &deviceTogglesDesc;
+                case wgpu::FeatureName::ImplicitDeviceSynchronization:
+                    feature_names += "ImplicitDeviceSynchronization";
+                    break;
+                case wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix:
+                    feature_names += "ChromiumExperimentalSubgroupMatrix";
+                    break;
 #endif
+                case wgpu::FeatureName::Subgroups:
+                    feature_names += "Subgroups";
+                    break;
+                case wgpu::FeatureName::TimestampQuery:
+                    feature_names += "TimestampQuery";
+                    break;
+                default:
+                    feature_names += std::to_string(static_cast<unsigned>(feature));
+                    break;
+            }
+        }
+        GGML_LOG_INFO("ggml_webgpu: device request: required features: %s | toggles: Dawn defaults (none set)\n",
+                      feature_names.c_str());
+    }
 
     ctx->webgpu_global_ctx->instance.WaitAny(
         ctx->webgpu_global_ctx->adapter.RequestDevice(
@@ -5322,13 +5413,8 @@ ggml_backend_reg_t ggml_backend_webgpu_reg() {
     instance_descriptor.requiredFeatures                     = instance_features.data();
     instance_descriptor.requiredFeatureCount                 = instance_features.size();
 
-#if !defined(__EMSCRIPTEN__) && !defined(__wasi__)
-    const char * const          instanceEnabledToggles[] = { "allow_unsafe_apis" };
-    wgpu::DawnTogglesDescriptor instanceTogglesDesc;
-    instanceTogglesDesc.enabledToggles     = instanceEnabledToggles;
-    instanceTogglesDesc.enabledToggleCount = 1;
-    instance_descriptor.nextInChain        = &instanceTogglesDesc;
-#endif
+    // No allow_unsafe_apis instance toggle: the features ggml requires do not need it, so Dawn's
+    // normal checks apply.
 
     wgpu::Instance inst              = wgpu::CreateInstance(&instance_descriptor);
     ctx->webgpu_global_ctx           = webgpu_global_context(new webgpu_global_context_struct());

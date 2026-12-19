@@ -4622,9 +4622,10 @@ static void ggml_backend_webgpu_request_adapter(wgpu::Instance & instance, wgpu:
 #endif
 }
 
-static void create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
-    ggml_backend_webgpu_request_adapter(ctx->webgpu_global_ctx->instance, ctx->webgpu_global_ctx->adapter);
-    GGML_ASSERT(ctx->webgpu_global_ctx->adapter != nullptr);
+static bool create_webgpu_device(ggml_backend_webgpu_reg_context * ctx, wgpu::Adapter adapter) {
+    // The adapter is the one the registration probed: the device comes from the adapter that was
+    // checked, and no second request can fail or return another adapter.
+    ctx->webgpu_global_ctx->adapter = std::move(adapter);
 
     ctx->webgpu_global_ctx->adapter.GetLimits(&ctx->webgpu_global_ctx->capabilities.limits);
 
@@ -4756,7 +4757,10 @@ static void create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
                 ctx->webgpu_global_ctx->device = std::move(device);
             }),
         UINT64_MAX);
-    GGML_ASSERT(ctx->webgpu_global_ctx->device != nullptr);
+    if (ctx->webgpu_global_ctx->device == nullptr) {
+        // The callback logged why. The caller then registers no device.
+        return false;
+    }
 
     ggml_webgpu_init_memset_pipeline(ctx->webgpu_global_ctx);
     ggml_webgpu_init_scatter_write_pipeline(ctx->webgpu_global_ctx);
@@ -4770,6 +4774,7 @@ static void create_webgpu_device(ggml_backend_webgpu_reg_context * ctx) {
         "device_desc: %s\n",
         info.vendorID, std::string(info.vendor).c_str(), std::string(info.architecture).c_str(), info.deviceID,
         std::string(info.device).c_str(), std::string(info.description).c_str());
+    return true;
 }
 
 static webgpu_context initialize_webgpu_context(ggml_backend_dev_t dev) {
@@ -5359,8 +5364,6 @@ static ggml_backend_dev_t ggml_backend_webgpu_reg_get_device(ggml_backend_reg_t 
 
     ggml_backend_webgpu_reg_context * reg_ctx = static_cast<ggml_backend_webgpu_reg_context *>(reg->context);
 
-    create_webgpu_device(reg_ctx);
-
     static ggml_backend_webgpu_device_context device_ctx;
     device_ctx.device_name            = GGML_WEBGPU_NAME;
     device_ctx.device_desc            = GGML_WEBGPU_NAME;
@@ -5432,7 +5435,11 @@ ggml_backend_reg_t ggml_backend_webgpu_reg() {
         && adapter.HasFeature(wgpu::FeatureName::ImplicitDeviceSynchronization)
 #endif
     ) {
-        ctx->device_count = 1;
+        // Create the device here, so that a failed device request leaves the backend without a
+        // device instead of stopping the process when the registry asks for the device.
+        if (create_webgpu_device(ctx, std::move(adapter))) {
+            ctx->device_count = 1;
+        }
     }
 
     return &reg;

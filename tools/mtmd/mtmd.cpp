@@ -801,7 +801,9 @@ struct mtmd_context {
                     n_embd_text, n_embd_gen));
             }
         }
-        if (ctx_v) {
+        // The memory probe has no vocabulary to distinguish GLM-5.2-V from Kimi.
+        // It only needs the model and backend sizes for this shared projector.
+        if (ctx_v && !(no_alloc && proj_type_v() == PROJECTOR_TYPE_KIMIK25)) {
             init_vision();
         }
         if (ctx_a) {
@@ -940,7 +942,12 @@ struct mtmd_context {
                     // <|vision_start|> ... (image embeddings) ... <|vision_end|>
                     img_beg = "<|vision_start|>";
                     img_end = "<|vision_end|>";
+                    // Disabled: see mtmd_image_preprocessor_youtuvl::preprocess in mtmd-image.cpp
+#if 0
                     image_preproc = std::make_unique<mtmd_image_preprocessor_youtuvl>(models.v.get());
+#else
+                    throw std::runtime_error("the Youtu-VL image preprocessor is disabled in this build");
+#endif
                 } break;
             case PROJECTOR_TYPE_YASA2:
                 {
@@ -1052,7 +1059,12 @@ struct mtmd_context {
                         // <|media_begin|> ... (image embeddings) ... <|media_end|>
                         img_beg = "<|media_begin|>";
                         img_end = "<|media_end|>";
+                        // Disabled: see mtmd_image_preprocessor_kimik25::preprocess in mtmd-image.cpp
+#if 0
                         image_preproc = std::make_unique<mtmd_image_preprocessor_kimik25>(models.v.get());
+#else
+                        throw std::runtime_error("the Kimi image preprocessor is disabled in this build");
+#endif
                     }
                 } break;
             case PROJECTOR_TYPE_KIMIK31:
@@ -1061,7 +1073,12 @@ struct mtmd_context {
                     img_beg = "<|media_begin|>";
                     img_end = "<|media_end|>";
                     has_prompt_img_size = true;
+                    // Disabled: see mtmd_image_preprocessor_kimik25::preprocess in mtmd-image.cpp
+#if 0
                     image_preproc = std::make_unique<mtmd_image_preprocessor_kimik25>(models.v.get());
+#else
+                    throw std::runtime_error("the Kimi image preprocessor is disabled in this build");
+#endif
                 } break;
             case PROJECTOR_TYPE_LIGHTONOCR:
                 {

@@ -822,6 +822,9 @@ mtmd_image_preproc_out mtmd_image_preprocessor_dyn_size::preprocess(const mtmd_i
 // mtmd_image_preprocessor_kimik25
 //
 
+// Disabled: the licence of the code this function closely matches is unclear
+// or not acceptable (media_utils.py of the Kimi-K2.5 model repository, Modified MIT).
+#if 0
 mtmd_image_preproc_out mtmd_image_preprocessor_kimik25::preprocess(const mtmd_image_u8 & img) const {
     GGML_ASSERT(hparams.image_max_pixels > 0);
     // patch_limit_on_one_side from the preprocessor config, same for K2.5 and K3.1
@@ -856,6 +859,7 @@ mtmd_image_preproc_out mtmd_image_preprocessor_kimik25::preprocess(const mtmd_im
     output.append(hparams, canvas, true);
     return output;
 }
+#endif
 
 //
 // mtmd_image_preprocessor_qwen3vl
@@ -1982,6 +1986,9 @@ mtmd_image_preproc_out mtmd_image_preprocessor_step3vl::preprocess(const mtmd_im
 // mtmd_image_preprocessor_youtuvl
 //
 
+// Disabled: the licence of the code this function follows is unclear or not
+// acceptable (image_processing_siglip2_fast.py of the Youtu-VL model repository).
+#if 0
 mtmd_image_preproc_out mtmd_image_preprocessor_youtuvl::preprocess(const mtmd_image_u8 & img) const {
     const int patch_size = hparams.patch_size;   // typically 16
     const int merge_size = hparams.n_merge;      // typically 2
@@ -2030,6 +2037,7 @@ mtmd_image_preproc_out mtmd_image_preprocessor_youtuvl::preprocess(const mtmd_im
     output.append(hparams, resized, true);
     return output;
 }
+#endif
 
 mtmd_image_preproc_out mtmd_image_preprocessor_granite::preprocess(const mtmd_image_u8 & img) const {
     GGML_ASSERT(!hparams.image_res_candidates.empty());

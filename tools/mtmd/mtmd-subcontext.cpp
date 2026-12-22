@@ -131,8 +131,6 @@ mtmd_subcontext::mtmd_subcontext(const mtmd_model & model, mtmd_backends & backe
         flash_attn_type = MTMD_FLASH_ATTN_TYPE_DISABLED;
     }
 
-    debug_output_embeddings = std::getenv("MTMD_DEBUG_EMBEDDINGS") != nullptr;
-
     buf_compute_meta.resize(max_nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(max_nodes, false));
 
     auto batch = get_dummy_batch();
@@ -2682,7 +2680,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
     }
 
     //
-    // Debug: dump final embeddings if MTMD_DEBUG_EMBEDDINGS is set
+    // Debug: log the final embeddings if debug_output_embeddings is set
     //
 
     if (debug_output_embeddings && embeddings != nullptr) {
@@ -2693,19 +2691,6 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
 
         LOG_INF("\n=== MTMD_DEBUG_EMBEDDINGS ===\n");
         LOG_INF("Shape: [%lld, %lld]\n", (long long)n_embd, (long long)n_tokens);
-
-        // TEMP debugging (parity validation), will be removed before merge
-        // when the env var holds a path, dump the raw data: [int32 n_tokens][int32 n_embd][f32 data]
-        const char * dump_path = std::getenv("MTMD_DEBUG_EMBEDDINGS");
-        if (dump_path && strcmp(dump_path, "1") != 0) {
-            FILE * f = fopen(dump_path, "wb");
-            if (f) {
-                const int32_t hdr[2] = { (int32_t)n_tokens, (int32_t)n_embd };
-                fwrite(hdr, sizeof(hdr), 1, f);
-                fwrite(emb_data.data(), sizeof(float), emb_data.size(), f);
-                fclose(f);
-            }
-        }
 
         // Print first few values of first token
         LOG_INF("Token 0 (first 16 values): ");

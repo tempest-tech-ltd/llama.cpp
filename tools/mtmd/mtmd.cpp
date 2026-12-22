@@ -681,7 +681,8 @@ struct mtmd_context {
     mtmd_context(const char * mmproj_fname,
                    const llama_model * text_model,
                    const mtmd_context_params & ctx_params,
-                   bool no_alloc = false) :
+                   bool no_alloc = false,
+                   FILE * file = nullptr) :
         print_timings   (ctx_params.print_timings),
         n_threads       (ctx_params.n_threads),
         media_marker    (ctx_params.media_marker),
@@ -725,6 +726,7 @@ struct mtmd_context {
         model_params.no_alloc                    = no_alloc;
         model_params.progress_callback           = ctx_params.progress_callback;
         model_params.progress_callback_user_data = ctx_params.progress_callback_user_data;
+        model_params.file                        = file;
 
         ggml_backend_buffer_type_t buft = device
             ? ggml_backend_dev_buffer_type(device)
@@ -1402,6 +1404,21 @@ mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
         const struct mtmd_context_params ctx_params) {
     try {
         return new mtmd_context(mmproj_fname, text_model, ctx_params);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: error: %s\n", __func__, e.what());
+        return nullptr;
+    }
+}
+
+mtmd_context * mtmd_init_from_file_ptr(FILE * file,
+        const struct llama_model * text_model,
+        const struct mtmd_context_params ctx_params) {
+    if (!file) {
+        LOG_ERR("%s: file is NULL\n", __func__);
+        return nullptr;
+    }
+    try {
+        return new mtmd_context("(file*)", text_model, ctx_params, /* no_alloc */ false, file);
     } catch (const std::exception & e) {
         LOG_ERR("%s: error: %s\n", __func__, e.what());
         return nullptr;

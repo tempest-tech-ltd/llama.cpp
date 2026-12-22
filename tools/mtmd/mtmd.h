@@ -145,6 +145,14 @@ MTMD_API mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
                                             const struct llama_model * text_model,
                                             const struct mtmd_context_params ctx_params);
 
+// Like mtmd_init_from_file, but the GGUF is read from an open FILE pointer, from its current position, so it
+// can be embedded in a larger file. The caller owns the file and closes it: it is read during this call only
+// (mtmd copies the tensor data it needs to memory), not closed, and its position afterwards is unspecified.
+// return nullptr on failure, also when file is NULL, on a failed seek or on a short read of tensor data
+MTMD_API mtmd_context * mtmd_init_from_file_ptr(FILE * file,
+                                                const struct llama_model * text_model,
+                                                const struct mtmd_context_params ctx_params);
+
 MTMD_API void mtmd_free(mtmd_context * ctx);
 
 // whether we need to set non-causal mask before llama_decode

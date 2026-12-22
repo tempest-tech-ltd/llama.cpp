@@ -1386,6 +1386,8 @@ struct mtmd_model_params {
     bool no_alloc = false; // only create the tensors, do not read their data
     mtmd_progress_callback progress_callback = nullptr;
     void * progress_callback_user_data = nullptr;
+    // the open projector file of mtmd_init_from_file_ptr; nullptr means mtmd_model_load opens the path
+    FILE * file = nullptr;
 };
 
 // the modalities of an mmproj file, a missing one is nullptr

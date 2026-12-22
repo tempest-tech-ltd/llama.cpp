@@ -29,11 +29,60 @@
 // mtmd_model_loader
 //
 
+// The tensor data source of mtmd_model_loader::load_tensors. With a path it is the std::ifstream that
+// was used before. With the FILE* of mtmd_init_from_file_ptr it seeks and reads that file, with 64-bit
+// seeks as gguf.cpp does: a failed seek or a short read throws.
+#ifdef _WIN32
+#    define mtmd_fseek _fseeki64
+#else
+#    define mtmd_fseek fseeko
+#endif
+
+struct mtmd_tensor_data_reader {
+    FILE * file;
+    std::ifstream stream;
+
+    mtmd_tensor_data_reader(const std::string & fname, FILE * file)
+        : file(file),
+          stream(file ? std::ifstream() : open_ifstream_binary(fname)) {}
+
+    mtmd_tensor_data_reader & seekg(size_t offset, std::ios::seekdir dir) {
+        if (!file) {
+            stream.seekg(static_cast<std::streamoff>(offset), dir);
+        } else if (dir != std::ios::beg || offset > INT64_MAX ||
+                   mtmd_fseek(file, static_cast<int64_t>(offset), SEEK_SET) != 0) {
+            throw std::runtime_error(mtmd_format("%s: failed to seek to offset %zu\n", __func__, offset));
+        }
+        return *this;
+    }
+
+    mtmd_tensor_data_reader & read(char * dst, size_t n_bytes) {
+        if (!file) {
+            stream.read(dst, static_cast<std::streamsize>(n_bytes));
+        } else if (fread(dst, 1, n_bytes, file) != n_bytes) {
+            throw std::runtime_error(mtmd_format("%s: failed to read %zu bytes, the file is too short or unreadable\n", __func__, n_bytes));
+        }
+        return *this;
+    }
+
+    bool operator!() const {
+        return !file && !stream;
+    }
+
+    void close() {
+        if (!file) {
+            stream.close();
+        }
+    }
+};
+
 struct mtmd_model_loader {
     ggml_context_ptr ctx_meta;
     gguf_context_ptr ctx_gguf;
 
     std::string fname;
+    // the open projector file of mtmd_init_from_file_ptr, or nullptr
+    FILE * file = nullptr;
 
     size_t model_size = 0; // in bytes
 
@@ -47,8 +96,10 @@ struct mtmd_model_loader {
     mtmd_model_loader(const char * fname,
             bool skip_tensors = false,
             mtmd_progress_callback progress_cb = nullptr,
-            void * progress_user_data = nullptr)
+            void * progress_user_data = nullptr,
+            FILE * file = nullptr)
         : fname(fname),
+          file(file),
           progress_callback(progress_cb),
           progress_callback_user_data(progress_user_data) {
         struct ggml_context * meta = nullptr;
@@ -58,7 +109,7 @@ struct mtmd_model_loader {
             /*.ctx      = */ &meta,
         };
 
-        ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
+        ctx_gguf = gguf_context_ptr(file ? gguf_init_from_file_ptr(file, params) : gguf_init_from_file(fname, params));
         if (!ctx_gguf.get()) {
             throw std::runtime_error(mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
         }
@@ -1394,7 +1445,7 @@ struct mtmd_model_loader {
         std::map<std::string, size_t> tensor_offset;
         std::vector<ggml_tensor *> tensors_to_load;
 
-        auto fin = open_ifstream_binary(fname);
+        mtmd_tensor_data_reader fin(fname, file);
         if (!fin) {
             throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
         }
@@ -3996,7 +4047,8 @@ mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params
     mtmd_model_loader loader(fname,
         /* skip_tensors */ false,
         params.progress_callback,
-        params.progress_callback_user_data);
+        params.progress_callback_user_data,
+        params.file);
 
     auto load = [&](mtmd_modality modality) {
         auto model = std::make_unique<mtmd_model>();

@@ -34,8 +34,10 @@
 // seeks as gguf.cpp does: a failed seek or a short read throws.
 #ifdef _WIN32
 #    define mtmd_fseek _fseeki64
+#    define mtmd_ftell _ftelli64
 #else
 #    define mtmd_fseek fseeko
+#    define mtmd_ftell ftello
 #endif
 
 struct mtmd_tensor_data_reader {
@@ -115,6 +117,29 @@ struct mtmd_model_loader {
         }
 
         ctx_meta.reset(meta);
+
+        // With the FILE*, the file must hold every declared tensor's data, also of tensors mtmd does not
+        // read: gguf with no_alloc checks offsets and sizes but reads no data.
+        if (file) {
+            const size_t data_offset = gguf_get_data_offset(ctx_gguf.get());
+            size_t data_end = 0;
+            for (int64_t i = 0; i < gguf_get_n_tensors(ctx_gguf.get()); ++i) {
+                const size_t offset = gguf_get_tensor_offset(ctx_gguf.get(), i);
+                const size_t size = gguf_get_tensor_size(ctx_gguf.get(), i);
+                if (offset > SIZE_MAX - data_offset || size > SIZE_MAX - data_offset - offset) {
+                    throw std::runtime_error(mtmd_format("%s: the end of the data of tensor %s overflows size_t\n", __func__, gguf_get_tensor_name(ctx_gguf.get(), i)));
+                }
+                data_end = std::max(data_end, data_offset + offset + size);
+            }
+            // The tensor reads seek to absolute offsets, so the position this check leaves does not matter.
+            const int64_t file_size = mtmd_fseek(file, 0, SEEK_END) == 0 ? mtmd_ftell(file) : -1;
+            if (file_size < 0) {
+                throw std::runtime_error(mtmd_format("%s: failed to find the size of the file\n", __func__));
+            }
+            if (static_cast<uint64_t>(file_size) < data_end) {
+                throw std::runtime_error(mtmd_format("%s: the file ends at %" PRId64 " bytes, before the end of the tensor data at %zu\n", __func__, file_size, data_end));
+            }
+        }
 
         const int n_tensors = gguf_get_n_tensors(ctx_gguf.get());
 

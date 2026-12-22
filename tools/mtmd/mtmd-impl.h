@@ -598,7 +598,7 @@ enum projector_type {
     PROJECTOR_TYPE_UNKNOWN,
 };
 
-static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
+inline constexpr std::pair<projector_type, const char *> PROJECTOR_TYPE_NAMES[] = {
     { PROJECTOR_TYPE_MLP,               "mlp" },
     { PROJECTOR_TYPE_LDP,               "ldp" },
     { PROJECTOR_TYPE_LDPV2,             "ldpv2"},
